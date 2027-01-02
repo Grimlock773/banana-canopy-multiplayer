@@ -84,12 +84,7 @@ wss.on('connection', (ws, req) => {
       return leave(t);
     }
     if (!Array.isArray(d.p) || d.p.length !== 9 || !d.p.every(Number.isFinite)) return;
-    room.forEach(o => o !== ws && send(o, { id: ws.id, p: d.p, owner: ws.owner && d.tag === true, w: d.w & 63, m: d.m === true, lv: Number.isInteger(d.lv) && d.lv >= 0 && d.lv < 10000 ? d.lv : -1 }));
+    room.forEach(o => o !== ws && send(o, { id: ws.id, p: d.p, owner: ws.owner && d.tag === true, w: d.w & 63, role: ws.owner && [1, 2, 3].includes(d.role) ? d.role : 0, m: d.m === true, lv: Number.isInteger(d.lv) && d.lv >= 0 && d.lv < 10000 ? d.lv : -1 }));
   });
 });
 web.listen(process.env.PORT || 3000, () => console.log('Game server running'));
-
-
-
-    
-
