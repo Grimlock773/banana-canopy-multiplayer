@@ -13,7 +13,7 @@ canvas{display:block;touch-action:none}
 button{flex:1;border:0;border-radius:18px;padding:18px 4px;font:700 16px system-ui,sans-serif;background:#2b2118;color:#ffe27a;touch-action:none;user-select:none}
 #vr{display:none;pointer-events:auto;padding:8px 14px;flex:0}
 </style></head><body>
-<div id="hud"><span>Version 12</span><button id="mic" style="pointer-events:auto;padding:8px 14px;flex:0">Mic off</button><button id="vr">Enter VR</button></div>
+<div id="hud"><span>Version 13</span><button id="mic" style="pointer-events:auto;padding:8px 14px;flex:0">Mic off</button><button id="vr">Enter VR</button></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
 const T=THREE, scene=new T.Scene();
@@ -165,8 +165,8 @@ try{device=localStorage.getItem('gid')||Math.random().toString(36).slice(2)+Date
 const leaveAll=text=>{room='';status=text;[...others.keys()].forEach(drop);show();};
 function connect(){let mine;try{mine=ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host);}catch(e){return leaveAll('No server. Use your server link');}
  mine.binaryType='arraybuffer';
- mine.onopen=()=>mine.send(JSON.stringify({hello:device,key:decodeURIComponent(location.hash.slice(1))}));if(secret)mine.send(JSON.stringify({try:secret}));
-  const auto=/^#room-([a-z]{4,8})$/i.exec(location.hash);if(auto&&!waiting&&!room){typed=auto[1].toUpperCase();join(false);typed='';show();}if(waiting){const w=waiting;waiting=null;join(w.pub);show();}
+ mine.onopen=()=>{mine.send(JSON.stringify({hello:device,key:decodeURIComponent(location.hash.slice(1))}));if(secret)mine.send(JSON.stringify({try:secret}));
+  const auto=/^#room-([a-z]{4,8})$/i.exec(location.hash);if(auto&&!waiting&&!room){typed=auto[1].toUpperCase();join(false);typed='';show();}if(waiting){const w=waiting;waiting=null;join(w.pub);show();}};
  mine.onclose=()=>{leaveAll(waiting?'Waking server, wait...':'Disconnected. Retrying...');setTimeout(connect,3000);};
  mine.onmessage=e=>{if(typeof e.data!=='string')return hear(e.data);const d=JSON.parse(e.data);
   if(d.owner===true&&!d.id){serverOk=true;owner=true;openMirror();status='ACCESS GRANTED';typed='';show();}else if(d.owner===false&&!d.id){notOwner();}else if(d.joined){room=d.joined;status='Joined '+room;show();}
@@ -248,7 +248,7 @@ const purple=new T.MeshStandardMaterial({color:'#5a1fb0',roughness:.4});
 piece(scene,new T.CylinderGeometry(.42,.42,.08,6),purple,7.5,.7,0);piece(scene,new T.CylinderGeometry(.14,.3,.68,6),gold,7.5,.34,0);
 const tagSign=card(scene,.7,.22,384,128);tagSign.position.set(7.02,.56,0);tagSign.rotation.y=-Math.PI/2;tagSign.write(['OWNER TAG'],'#2a0f4a','#ffcc33',52);
 const tagBtn=card(scene,.4,.11,256,72);tagBtn.position.set(7,.38,0);tagBtn.rotation.y=-Math.PI/2;tagBtn.write(['EQUIP'],'#ffcc33','#2a0f4a',40);
-function notOwner(){if(location.hash){status='Wrong owner secret';show();}}equipBtn.write(['EQUIP'],'#ffffff','#111111',40);
+function notOwner(){if(location.hash&&!location.hash.startsWith('#room-')){status='Wrong owner secret';show();}}equipBtn.write(['EQUIP'],'#ffffff','#111111',40);
 const board=card(scene,.8,.3,512,192);board.position.set(8.65,2.4,2);board.rotation.y=-Math.PI/2;board.write(['OWNER'],'#101014','#ffcc33',90);board.visible=false;
 const secrets=scene.children.slice(firstSecret);secrets.forEach(o=>o.visible=false);
 // the menu that sits on your left hand while you hold Y
@@ -279,8 +279,8 @@ function mod(inVR){
  if(y&&!mod.y&&equipped)open_=!open_;mod.y=y;
  menu.visible=owner&&equipped&&open_&&!!left;if(!menu.visible){mod.key=null;return;}
  menu.position.copy(left.m.position);menu.position.y+=.2;menu.lookAt(head);menu.updateMatrixWorld();
- const id=chosen(),text=id?'Player P'+id:'No players';if(mod.text!==text){mod.text=text;title.write(['MOD MENU',text],'#101014','#ffffff',40);}
- const b=right&&buttons.find(m=>m.getWorldPosition(kp).distanceTo(right.m.localToWorld(new T.Vector3(0,0,-.18)))<.065);
+ const id=chosen(),text=!serverOk?'Server not ready':!room?'Join a room first':id?'Player P'+id:'No players';if(mod.text!==text){mod.text=text;title.write(['MOD MENU',text],'#101014','#ffffff',40);}
+ const b=right&&buttons.find(m=>m.getWorldPosition(kp).distanceTo(right.m.localToWorld(new T.Vector3(0,0,-.18)))<.08);
  if(b&&mod.key!==b){if(b.k==='NEXT')pick++;else if(id&&ws.readyState===1)ws.send(JSON.stringify(b.k==='KICK'?{kick:id}:{ban:id}));}mod.key=b;}
 // item shop behind the safe box: coins are earned by playing, never bought
 const green2='#3f8f5a';
@@ -550,4 +550,3 @@ ren.setAnimationLoop(()=>{
  ren.render(scene,cam);
 });
 </script></body></html>
-
