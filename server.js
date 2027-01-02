@@ -1,124 +1,95 @@
-// Banana Canopy multiplayer server for Render
-// Uses the WebSocket message format already implemented in index.html.
-const http = require("http");
-const fs = require("fs");
-const path = require("path");
-const WebSocket = require("ws");
-
-const PORT = process.env.PORT || 10000;
-const OWNER_KEY = process.env.OWNER_KEY || ""; // Optional: set this in Render Environment
-const MAX_PER_ROOM = 10;
-const MAX_MESSAGE_BYTES = 16 * 1024;
-const rooms = new Map();
-const clients = new Map();
-const bans = new Map();
-
-const server = http.createServer((req, res) => {
-  const pathname = new URL(req.url, `http://${req.headers.host}`).pathname;
-  if (pathname === "/health") {
-    res.writeHead(200, {"content-type":"text/plain"}); return res.end("ok");
-  }
-  if (pathname !== "/" && pathname !== "/index.html" && pathname !== "/manifest.webmanifest") {
-    res.writeHead(404); return res.end("Not found");
-  }
-  const file = pathname === "/manifest.webmanifest" ? "manifest.webmanifest" : "index.html";
-  fs.readFile(path.join(__dirname, file), (err, data) => {
-    if (err) { res.writeHead(404); return res.end("Game file not found"); }
-    res.writeHead(200, {"content-type": file.endsWith("webmanifest") ? "application/manifest+json" : "text/html; charset=utf-8"});
-    res.end(data);
-  });
+// Gorilla game server: serves the game, relays players, and handles owner kick and ban.
+const http = require('http'), fs = require('fs'), path = require('path');
+const { WebSocketServer } = require('ws');
+const OWNER_KEY = 'PLAYGRIMLOCK';
+const TWO_DAYS = 2 * 24 * 60 * 60 * 1000;
+const files = { '/manifest.webmanifest': 'application/manifest+json', '/icon-192.png': 'image/png', '/icon-512.png': 'image/png' };
+const web = http.createServer((req, res) => {
+  const name = files[req.url] ? req.url.slice(1) : 'index.html';
+  res.writeHead(200, { 'Content-Type': files[req.url] || 'text/html; charset=utf-8' });
+  fs.createReadStream(path.join(__dirname, name)).pipe(res);
 });
-
-const wss = new WebSocket.Server({ server, maxPayload: MAX_MESSAGE_BYTES });
-const send = (ws, data) => {
-  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data));
-};
-function members(room) {
-  return [...(rooms.get(room) || [])].map(id => clients.get(id)).filter(Boolean);
+const wss = new WebSocketServer({ server: web, maxPayload: 4096 });
+const rooms = new Map(), bans = new Map();
+let nextId = 1;
+const send = (ws, data) => ws.readyState === 1 && ws.send(JSON.stringify(data));
+const banned = ws => !ws.owner && [ws.ip, ws.device].some(k => k && bans.get(k) > Date.now());
+function leave(ws) {
+  const room = rooms.get(ws.room);
+  if (!room) return;
+  room.delete(ws);
+  room.forEach(o => send(o, { left: ws.id }));
+  if (!room.size) rooms.delete(ws.room);
+  ws.room = null;
 }
-function broadcast(room, data, exceptId) {
-  for (const c of members(room)) if (c.id !== exceptId) send(c.ws, data);
-}
-function leave(c) {
-  if (!c.room) return;
-  const old = c.room;
-  rooms.get(old)?.delete(c.id);
-  if (rooms.get(old)?.size === 0) rooms.delete(old);
-  c.room = null;
-  broadcast(old, {left:c.id});
-}
-function join(c, requested) {
-  leave(c);
-  let room;
-  if (requested == null) {
-    // Put public players into the first available public room.
+function join(ws, code) {
+  leave(ws);
+  if (banned(ws)) return send(ws, { banned: true });
+  let name;
+  if (code === null) {
     let n = 1;
-    while (true) {
-      const candidate = `PUBLIC-${n}`;
-      if (!rooms.has(candidate) || rooms.get(candidate).size < MAX_PER_ROOM) { room = candidate; break; }
-      n++;
-    }
+    while ((rooms.get('PUBLIC ' + n)?.size || 0) >= 10) n++;
+    name = 'PUBLIC ' + n;
   } else {
-    room = String(requested).toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 16);
-    if (room.length < 4) return send(c.ws, {error:"Room code must be at least 4 characters"});
+    if (!/^[A-Z]{4,8}$/.test(code)) return;
+    name = code;
   }
-  if (!rooms.has(room)) rooms.set(room, new Set());
-  const set = rooms.get(room);
-  if (set.size >= MAX_PER_ROOM) return send(c.ws, {full:true});
-  c.room = room;
-  set.add(c.id);
-  send(c.ws, {joined:room});
-  // Send current player poses to the new player.
-  for (const other of members(room)) {
-    if (other.id !== c.id && other.pose) send(c.ws, other.pose);
-  }
-  broadcast(room, {id:c.id, p:c.pose?.p || [0,0,0,0,0,0,0,0,0], w:c.pose?.w || 0, owner:c.owner}, c.id);
+  const room = rooms.get(name) || new Set();
+  if (room.size >= 10) return send(ws, { full: true });
+  rooms.set(name, room.add(ws));
+  ws.room = name;
+  send(ws, { joined: name });
 }
-wss.on("connection", ws => {
-  const c = {ws, id:Math.floor(Math.random()*60000)+1, room:null, device:"", owner:false, pose:null, lastVoice:0};
-  while ([...clients.values()].some(x => x.id === c.id)) c.id = Math.floor(Math.random()*60000)+1;
-  clients.set(c.id, c);
-  ws.on("message", (raw, isBinary) => {
+wss.on('connection', (ws, req) => {
+  ws.id = String(nextId++);
+  ws.ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress).split(',')[0].trim();
+  let count = 0, since = Date.now();
+  ws.on('error', () => {});
+  ws.on('close', () => leave(ws));
+  ws.on('message', (raw, isBinary) => {
+    if (Date.now() - since > 1000) { count = 0; since = Date.now(); }
+    if (++count > 40) return;
+    // voice: passed on only inside private rooms
     if (isBinary) {
-      if (!c.room || c.room.startsWith("PUBLIC") || raw.length > 8192) return;
-      const now = Date.now();
-      if (now - c.lastVoice < 35) return; // simple rate limit
-      c.lastVoice = now;
-      // Prefix PCM audio with the sender's numeric player id for the existing client.
-      const packet = Buffer.allocUnsafe(raw.length + 2);
-      packet.writeUInt16LE(c.id, 0); raw.copy(packet, 2);
-      for (const other of members(c.room)) {
-        if (other.id !== c.id && other.ws.readyState === WebSocket.OPEN) other.ws.send(packet, {binary:true});
-      }
+      const room = rooms.get(ws.room);
+      if (!room || ws.room.startsWith('PUBLIC') || raw.length % 2) return;
+      const id = Buffer.alloc(2);
+      id.writeUInt16LE(Number(ws.id) % 65536);
+      const packet = Buffer.concat([id, raw]);
+      room.forEach(o => o !== ws && o.readyState === 1 && o.send(packet));
       return;
     }
+    if (raw.length > 1024) return;
     let d;
-    try { d = JSON.parse(raw.toString()); } catch { return; }
-    if (d.hello) {
-      c.device = String(d.hello).slice(0,100);
-      const until = bans.get(c.device) || 0;
-      if (until > Date.now()) { send(ws,{banned:true}); ws.close(); return; }
-      c.owner = !!OWNER_KEY && d.key === OWNER_KEY;
-      send(ws,{owner:c.owner});
+    try { d = JSON.parse(raw); } catch { return; }
+    if (!d) return;
+    if (d.hello !== undefined && ws.device === undefined) {
+      ws.device = String(d.hello).slice(0, 40);
+      ws.owner = OWNER_KEY.length >= 8 && String(d.key).toUpperCase() === OWNER_KEY;
+      return send(ws, { owner: ws.owner });
+    }
+    // checked after every letter typed on the in-game computer, so no button is needed
+    if (typeof d.try === 'string') {
+      if (OWNER_KEY.length >= 8 && d.try.endsWith(OWNER_KEY)) { ws.owner = true; send(ws, { owner: true }); }
       return;
     }
-    if (d.try && OWNER_KEY && String(d.try) === OWNER_KEY) {
-      c.owner = true; send(ws,{owner:true}); return;
+    if (d.join !== undefined) return join(ws, d.join);
+    const room = rooms.get(ws.room);
+    if (!room) return;
+    if ((d.kick || d.ban) && ws.owner) {
+      const t = [...room].find(o => o.id === (d.kick || d.ban));
+      if (!t || t.owner) return;
+      if (d.ban) [t.ip, t.device].forEach(k => k && bans.set(k, Date.now() + TWO_DAYS));
+      send(t, d.ban ? { banned: true } : { kicked: true });
+      return leave(t);
     }
-    if (d.join !== undefined) { join(c, d.join); return; }
-    if (d.p && Array.isArray(d.p) && d.p.length === 9 && d.p.every(Number.isFinite) && c.room) {
-      c.pose = {id:c.id, p:d.p, w:Number(d.w)||0, owner:c.owner};
-      broadcast(c.room, c.pose, c.id); return;
-    }
-    if ((d.kick || d.ban) && c.owner) {
-      const target = members(c.room || "").find(x => x.id === Number(d.kick || d.ban));
-      if (!target || target.owner) return;
-      if (d.ban && target.device) bans.set(target.device, Date.now()+2*24*60*60*1000);
-      send(target.ws, d.ban ? {banned:true} : {kicked:true});
-      target.ws.close();
-    }
+    if (!Array.isArray(d.p) || d.p.length !== 9 || !d.p.every(Number.isFinite)) return;
+    room.forEach(o => o !== ws && send(o, { id: ws.id, p: d.p, owner: ws.owner && d.tag === true, w: d.w & 63, m: d.m === true, lv: Number.isInteger(d.lv) && d.lv >= 0 && d.lv < 10000 ? d.lv : -1 }));
   });
-  ws.on("close", () => { leave(c); clients.delete(c.id); });
-  ws.on("error", () => {});
 });
-server.listen(PORT, "0.0.0.0", () => console.log(`Banana Canopy server listening on ${PORT}`));
+web.listen(process.env.PORT || 3000, () => console.log('Game server running'));
+
+
+
+    
+
